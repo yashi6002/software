@@ -5,26 +5,49 @@ import {
   X,
   UploadCloud,
   Loader2,
-  FileText,
   AlertCircle,
   Tag,
   Link as LinkIcon,
 } from "lucide-react";
-import { StockItem, StockItemType } from "@/types/psd";
+import {
+  ExtractedColor,
+  PsdAnalysisResult,
+  StockItemType,
+} from "@/types/psd";
+import { CreateStockItemParams } from "@/lib/supabase/stockRepository";
 import { parsePsdFile } from "@/lib/psdReader";
 import { parseImageFile } from "@/lib/imageReader";
+import { parseTagsInput } from "@/lib/canvasFilterUtils";
 import { ColorBadge } from "./ColorBadge";
 
 interface StockItemFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onAddItem: (item: StockItem) => void;
+  onSubmitItem: (params: CreateStockItemParams) => Promise<void>;
 }
+
+type AnalyzedUpload =
+  | {
+      readonly sourceKind: "psd";
+      readonly width: number;
+      readonly height: number;
+      readonly thumbnailUrl: string;
+      readonly colors: readonly ExtractedColor[];
+      readonly psdData: PsdAnalysisResult;
+    }
+  | {
+      readonly sourceKind: "image";
+      readonly width: number;
+      readonly height: number;
+      readonly thumbnailUrl: string;
+      readonly colors: readonly ExtractedColor[];
+      readonly imageCanvas: HTMLCanvasElement;
+    };
 
 export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
   isOpen,
   onClose,
-  onAddItem,
+  onSubmitItem,
 }) => {
   const [type, setType] = useState<StockItemType>("reference");
   const [title, setTitle] = useState("");
@@ -32,45 +55,59 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
   const [notes, setNotes] = useState("");
   const [tagsInput, setTagsInput] = useState("");
 
-  const [isLoading, setIsLoading] = useState(false);
-  const [analyzedData, setAnalyzedData] = useState<Partial<StockItem> | null>(null);
+  const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [analyzedData, setAnalyzedData] = useState<AnalyzedUpload | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   if (!isOpen) return null;
 
+  const resetForm = () => {
+    setType("reference");
+    setTitle("");
+    setReferenceUrl("");
+    setNotes("");
+    setTagsInput("");
+    setAnalyzedData(null);
+    setError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const handleClose = () => {
+    if (isSubmitting) return;
+    resetForm();
+    onClose();
+  };
+
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
 
-    setIsLoading(true);
+    setIsAnalyzing(true);
     setError(null);
 
     try {
       const fileNameLower = file.name.toLowerCase();
-      if (!title) {
+      if (!title.trim()) {
         setTitle(file.name.replace(/\.[^/.]+$/, ""));
       }
 
       if (fileNameLower.endsWith(".psd")) {
         const psdResult = await parsePsdFile(file);
-
-        // PSD全体の合成キャンバスからサムネイルURL生成
-        let thumbUrl = "";
-        if (psdResult.compositeCanvas) {
-          thumbUrl = psdResult.compositeCanvas.toDataURL("image/jpeg", 0.85);
-        }
-
-        // PSD全体の主要色（各レイヤーの上位色を統合するか、合成から取得）
-        const allColors = psdResult.layers.flatMap((l) => l.colors);
-        const uniqueColors = allColors.slice(0, 5);
+        const thumbUrl = psdResult.compositeCanvas
+          ? psdResult.compositeCanvas.toDataURL("image/png")
+          : "";
 
         setAnalyzedData({
+          sourceKind: "psd",
           width: psdResult.width,
           height: psdResult.height,
           thumbnailUrl: thumbUrl,
-          colors: uniqueColors,
+          colors: psdResult.dominantColors,
           psdData: psdResult,
         });
       } else if (
@@ -81,6 +118,7 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
       ) {
         const imgResult = await parseImageFile(file);
         setAnalyzedData({
+          sourceKind: "image",
           width: imgResult.width,
           height: imgResult.height,
           thumbnailUrl: imgResult.thumbnailUrl,
@@ -94,45 +132,69 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
       console.error("解析エラー:", err);
       setError(err instanceof Error ? err.message : "ファイルの解析に失敗しました。");
     } finally {
-      setIsLoading(false);
+      setIsAnalyzing(false);
     }
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!title.trim()) {
       setError("タイトルを入力してください。");
       return;
     }
-    if (!analyzedData || !analyzedData.thumbnailUrl) {
+    if (!analyzedData) {
       setError("ファイルをアップロードして解析を完了させてください。");
       return;
     }
 
-    const tags = tagsInput
-      .split(/[,、\s]+/)
-      .map((t) => t.trim().replace(/^#/, ""))
-      .filter((t) => t.length > 0);
+    setIsSubmitting(true);
+    setError(null);
 
-    const newItem: StockItem = {
-      id: `stock_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      type,
-      title: title.trim(),
-      referenceUrl: referenceUrl.trim() || undefined,
-      notes: notes.trim(),
-      tags,
-      createdAt: Date.now(),
-      thumbnailUrl: analyzedData.thumbnailUrl,
-      width: analyzedData.width || 0,
-      height: analyzedData.height || 0,
-      colors: analyzedData.colors || [],
-      psdData: analyzedData.psdData,
-      imageCanvas: analyzedData.imageCanvas,
-    };
+    try {
+      const tags = parseTagsInput(tagsInput);
+      const params: CreateStockItemParams =
+        analyzedData.sourceKind === "psd"
+          ? {
+              type,
+              sourceKind: "psd",
+              title: title.trim(),
+              referenceUrl: referenceUrl.trim() || undefined,
+              notes: notes.trim(),
+              tags,
+              width: analyzedData.width,
+              height: analyzedData.height,
+              colors: analyzedData.colors,
+              thumbnailUrl: analyzedData.thumbnailUrl,
+              psdData: analyzedData.psdData,
+            }
+          : {
+              type,
+              sourceKind: "image",
+              title: title.trim(),
+              referenceUrl: referenceUrl.trim() || undefined,
+              notes: notes.trim(),
+              tags,
+              width: analyzedData.width,
+              height: analyzedData.height,
+              colors: analyzedData.colors,
+              thumbnailUrl: analyzedData.thumbnailUrl,
+              imageCanvas: analyzedData.imageCanvas,
+            };
 
-    onAddItem(newItem);
-    onClose();
+      await onSubmitItem(params);
+      resetForm();
+      onClose();
+    } catch (err) {
+      console.error("登録エラー:", err);
+      setError(
+        err instanceof Error ? err.message : "アイテムの保存中にエラーが発生しました。"
+      );
+    } finally {
+      setIsSubmitting(false);
+    }
   };
+
+  const previewTags = parseTagsInput(tagsInput);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200">
@@ -140,19 +202,21 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
         {/* ヘッダー */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-800">
           <h2 className="text-base font-bold text-zinc-900 dark:text-zinc-100">
-            新規アイテム登録（参考資料 / 自作PSD）
+            新規アイテム登録（参考資料 / 自作イラスト）
           </h2>
           <button
             type="button"
-            onClick={onClose}
-            className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg"
+            onClick={handleClose}
+            disabled={isSubmitting}
+            aria-label="モーダルを閉じる"
+            className="p-1 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 rounded-lg disabled:opacity-40"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
         {/* フォーム */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
+        <form onSubmit={(e) => void handleSubmit(e)} className="p-6 space-y-4 overflow-y-auto">
           {/* 種別ラジオ */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
@@ -163,7 +227,7 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
                 className={`flex items-center justify-center gap-2 p-3 rounded-xl border cursor-pointer text-xs font-medium transition-all ${
                   type === "reference"
                     ? "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border-emerald-500 shadow-xs"
-                    : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50"
+                    : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
                 }`}
               >
                 <input
@@ -181,7 +245,7 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
                 className={`flex items-center justify-center gap-2 p-3 rounded-xl border cursor-pointer text-xs font-medium transition-all ${
                   type === "artwork"
                     ? "bg-indigo-50 dark:bg-indigo-950/40 text-indigo-700 dark:text-indigo-300 border-indigo-500 shadow-xs"
-                    : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50"
+                    : "border-zinc-200 dark:border-zinc-800 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-50 dark:hover:bg-zinc-800/50"
                 }`}
               >
                 <input
@@ -200,21 +264,21 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
           {/* ファイルアップロード領域 */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              ファイル（.psd または .png / .jpg）
+              画像 / PSDファイル（.psd / .png / .jpg）
             </label>
             <div
-              onClick={() => !isLoading && fileInputRef.current?.click()}
+              onClick={() => !isAnalyzing && !isSubmitting && fileInputRef.current?.click()}
               className="border-2 border-dashed border-zinc-300 dark:border-zinc-700 hover:border-indigo-500 dark:hover:border-indigo-400 rounded-xl p-4 text-center cursor-pointer bg-zinc-50 dark:bg-zinc-800/40 transition-colors"
             >
               <input
                 ref={fileInputRef}
                 type="file"
                 accept=".psd,.png,.jpg,.jpeg,.webp"
-                onChange={handleFileChange}
+                onChange={(e) => void handleFileChange(e)}
                 className="hidden"
               />
 
-              {isLoading ? (
+              {isAnalyzing ? (
                 <div className="flex flex-col items-center gap-2 py-3">
                   <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
                   <span className="text-xs text-zinc-500">
@@ -228,16 +292,28 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
                     <img
                       src={analyzedData.thumbnailUrl}
                       alt="Preview"
-                      className="w-16 h-16 object-contain rounded border border-zinc-200 dark:border-zinc-700 bg-checkerboard"
+                      className="w-16 h-16 object-contain rounded border border-zinc-200 dark:border-zinc-700 bg-checkerboard shrink-0"
                     />
                   )}
-                  <div className="space-y-1 text-xs">
+                  <div className="space-y-1 text-xs min-w-0">
                     <p className="font-semibold text-zinc-800 dark:text-zinc-200">
                       解析完了: {analyzedData.width} × {analyzedData.height} px
+                      {analyzedData.sourceKind === "psd" &&
+                        `（ルートレイヤー: ${analyzedData.psdData.layers.length}件）`}
                     </p>
-                    <div className="flex items-center gap-1 flex-wrap">
-                      {analyzedData.colors?.map((c) => (
-                        <ColorBadge key={c.hex} color={c} showPercentage={false} />
+                    <p className="text-[11px] text-zinc-400">
+                      ※生のPSDファイルは送信せず、サムネイルと配色レシピのみ保存します
+                    </p>
+                    <div
+                      className="flex items-center gap-1 flex-wrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      {analyzedData.colors.map((c) => (
+                        <ColorBadge
+                          key={`${c.hex}_${c.percentage}`}
+                          color={c}
+                          showPercentage={false}
+                        />
                       ))}
                     </div>
                   </div>
@@ -299,12 +375,24 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
               onChange={(e) => setTagsInput(e.target.value)}
               className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-800 focus:outline-none focus:ring-2 focus:ring-indigo-500"
             />
+            {previewTags.length > 0 && (
+              <div className="flex flex-wrap gap-1 pt-1">
+                {previewTags.map((tag) => (
+                  <span
+                    key={tag}
+                    className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 text-[10px]"
+                  >
+                    #{tag}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {/* メモ */}
           <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
-              メモ・配色ポイント
+              メモ・配色ポイント（任意）
             </label>
             <textarea
               rows={2}
@@ -326,17 +414,19 @@ export const StockItemFormModal: React.FC<StockItemFormModalProps> = ({
           <div className="flex items-center justify-end gap-2 pt-2">
             <button
               type="button"
-              onClick={onClose}
-              className="px-4 py-2 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+              onClick={handleClose}
+              disabled={isSubmitting}
+              className="px-4 py-2 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors"
             >
               キャンセル
             </button>
             <button
               type="submit"
-              disabled={isLoading || !analyzedData}
-              className="px-4 py-2 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-xs"
+              disabled={isAnalyzing || isSubmitting || !analyzedData}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-medium bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-xs"
             >
-              登録する
+              {isSubmitting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{isSubmitting ? "保存中..." : "登録する"}</span>
             </button>
           </div>
         </form>

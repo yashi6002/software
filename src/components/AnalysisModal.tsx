@@ -1,9 +1,8 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   X,
-  Eye,
   Sliders,
   Sparkles,
   ExternalLink,
@@ -12,8 +11,17 @@ import {
   Contrast,
   Check,
   Copy,
+  Trash2,
+  Loader2,
+  Info,
 } from "lucide-react";
-import { ColorFormat, ExtractedColor, ParsedLayer, StockItem } from "@/types/psd";
+import {
+  COLOR_FORMATS,
+  ColorFormat,
+  ExtractedColor,
+  ParsedLayer,
+  StockItem,
+} from "@/types/psd";
 import { CheckerboardCanvas } from "./CheckerboardCanvas";
 import { LayerTree } from "./LayerTree";
 import { formatHsv } from "@/lib/colorExtractor";
@@ -24,6 +32,8 @@ interface AnalysisModalProps {
   onClose: () => void;
   colorFormat: ColorFormat;
   onChangeColorFormat: (format: ColorFormat) => void;
+  onDelete?: (item: StockItem) => void;
+  isDeleting?: boolean;
 }
 
 export const AnalysisModal: React.FC<AnalysisModalProps> = ({
@@ -32,19 +42,67 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   onClose,
   colorFormat,
   onChangeColorFormat,
+  onDelete,
+  isDeleting = false,
 }) => {
   const [isGrayscale, setIsGrayscale] = useState(false);
   const [soloLayer, setSoloLayer] = useState<ParsedLayer | null>(null);
   const [highlightColor, setHighlightColor] = useState<ExtractedColor | null>(null);
   const [tolerance, setTolerance] = useState<number>(35);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [restoredCanvas, setRestoredCanvas] = useState<HTMLCanvasElement | null>(null);
+  const [isRestoringImage, setIsRestoringImage] = useState(false);
+
+  const memoryCanvas = item.psdData?.compositeCanvas ?? item.imageCanvas ?? null;
+
+  // DBから復元したアイテムなど、メモリ上にCanvasを持たない場合は thumbnailUrl から復元する
+  useEffect(() => {
+    if (!isOpen || memoryCanvas || !item.thumbnailUrl) {
+      setRestoredCanvas(null);
+      setIsRestoringImage(false);
+      return;
+    }
+
+    let cancelled = false;
+    setIsRestoringImage(true);
+
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.onload = () => {
+      if (cancelled) return;
+      const canvas = document.createElement("canvas");
+      canvas.width = img.naturalWidth || img.width || item.width || 400;
+      canvas.height = img.naturalHeight || img.height || item.height || 300;
+      const ctx = canvas.getContext("2d");
+      if (ctx) {
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        setRestoredCanvas(canvas);
+      }
+      setIsRestoringImage(false);
+    };
+    img.onerror = () => {
+      if (cancelled) return;
+      setRestoredCanvas(null);
+      setIsRestoringImage(false);
+    };
+    img.src = item.thumbnailUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, memoryCanvas, item.thumbnailUrl, item.width, item.height]);
 
   if (!isOpen) return null;
 
-  // メインキャンバスに描画するソースキャンバスの決定
-  const currentCanvas = soloLayer?.canvas
-    ? soloLayer.canvas
-    : item.psdData?.compositeCanvas || item.imageCanvas;
+  const baseCanvas = memoryCanvas ?? restoredCanvas;
+  const currentCanvas = soloLayer?.canvas ? soloLayer.canvas : baseCanvas;
+  const hasAnyLayerCanvas = Boolean(
+    item.psdData?.layers.some((layer) => {
+      const check = (node: ParsedLayer): boolean =>
+        Boolean(node.canvas) || Boolean(node.children?.some(check));
+      return check(layer);
+    })
+  );
 
   const handleCopyText = async (text: string, key: string) => {
     try {
@@ -56,8 +114,31 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
     }
   };
 
-  const handleSelectColor = (color: ExtractedColor) => {
-    // 同じ色をもう一度クリックした場合はトグル解除
+  // レイヤー行クリック時のソロ表示切替
+  const handleSelectLayer = (layer: ParsedLayer) => {
+    if (!layer.canvas) return;
+    if (soloLayer?.id === layer.id) {
+      setSoloLayer(null);
+      setHighlightColor(null);
+    } else {
+      setSoloLayer(layer);
+      setHighlightColor(null);
+    }
+  };
+
+  // レイヤー内カラーチップクリック時
+  const handleSelectLayerColor = (layer: ParsedLayer, color: ExtractedColor) => {
+    if (layer.canvas) {
+      if (soloLayer?.id === layer.id && highlightColor?.hex === color.hex) {
+        setHighlightColor(null);
+      } else {
+        setSoloLayer(layer);
+        setHighlightColor(color);
+      }
+      return;
+    }
+
+    // DB復元済みレイヤー（単体Canvasなし）の場合は全体サムネイル上で選択色をハイライト
     if (highlightColor?.hex === color.hex) {
       setHighlightColor(null);
     } else {
@@ -65,20 +146,31 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
     }
   };
 
+  // 全体パレットのカラークリック時
+  const handleSelectGlobalColor = (color: ExtractedColor) => {
+    if (highlightColor?.hex === color.hex) {
+      setHighlightColor(null);
+    } else {
+      setHighlightColor(color);
+    }
+  };
+
+  const isReference = item.type === "reference";
+
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200">
       <div className="relative w-full max-w-6xl max-h-[92vh] flex flex-col bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
         {/* モーダルヘッダー */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
-          <div className="flex items-center gap-3">
+        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
+          <div className="flex items-center gap-3 min-w-0">
             <span
-              className={`px-2.5 py-0.5 rounded-full text-xs font-medium border ${
-                item.type === "reference"
+              className={`px-2.5 py-0.5 rounded-full text-xs font-medium border shrink-0 ${
+                isReference
                   ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
                   : "bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 border-indigo-200 dark:border-indigo-800"
               }`}
             >
-              {item.type === "reference" ? "参考資料" : "自作イラスト"}
+              {isReference ? "参考資料" : "自作イラスト"}
             </span>
             <h2 className="text-lg font-bold text-zinc-900 dark:text-zinc-100 truncate max-w-md">
               {item.title}
@@ -88,18 +180,19 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                 href={item.referenceUrl}
                 target="_blank"
                 rel="noreferrer"
-                className="text-zinc-400 hover:text-indigo-600 transition-colors p-1"
+                className="text-zinc-400 hover:text-indigo-600 transition-colors p-1 shrink-0"
                 title="参照元URLを開く"
+                aria-label="参照元URLを開く"
               >
                 <ExternalLink className="w-4 h-4" />
               </a>
             )}
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
             {/* 表記形式切替トグル */}
             <div className="flex items-center bg-zinc-100 dark:bg-zinc-800 p-0.5 rounded-lg border border-zinc-200 dark:border-zinc-700 text-xs">
-              {(["hex", "hsv", "rgb"] as ColorFormat[]).map((fmt) => (
+              {COLOR_FORMATS.map((fmt) => (
                 <button
                   key={fmt}
                   type="button"
@@ -115,9 +208,27 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               ))}
             </div>
 
+            {/* 削除ボタン */}
+            {onDelete && !item.isSample && (
+              <button
+                type="button"
+                onClick={() => onDelete(item)}
+                disabled={isDeleting}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 hover:bg-rose-100 dark:hover:bg-rose-950/70 disabled:opacity-50 transition-colors"
+              >
+                {isDeleting ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Trash2 className="w-3.5 h-3.5" />
+                )}
+                <span>削除</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onClose}
+              aria-label="詳細分析モーダルを閉じる"
               className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
             >
               <X className="w-5 h-5" />
@@ -127,11 +238,11 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
 
         {/* コントロールバー */}
         <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-2.5 bg-zinc-100/70 dark:bg-zinc-800/40 border-b border-zinc-200 dark:border-zinc-800 text-xs">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap">
             {/* グレースケール（明度確認）トグル */}
             <button
               type="button"
-              onClick={() => setIsGrayscale(!isGrayscale)}
+              onClick={() => setIsGrayscale((prev) => !prev)}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-medium transition-all ${
                 isGrayscale
                   ? "bg-zinc-900 text-white dark:bg-white dark:text-zinc-900 border-zinc-900 dark:border-white shadow-xs"
@@ -139,14 +250,19 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               }`}
             >
               <Contrast className="w-3.5 h-3.5" />
-              <span>{isGrayscale ? "グレースケール中 (明度確認)" : "明度確認 (グレースケール)"}</span>
+              <span>
+                {isGrayscale ? "グレースケール中 (明度確認)" : "明度確認 (グレースケール)"}
+              </span>
             </button>
 
             {/* ソロ表示解除ボタン */}
             {soloLayer && (
               <button
                 type="button"
-                onClick={() => setSoloLayer(null)}
+                onClick={() => {
+                  setSoloLayer(null);
+                  setHighlightColor(null);
+                }}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-lg hover:bg-indigo-100 transition-colors"
               >
                 <Radio className="w-3 h-3 text-indigo-500" />
@@ -171,8 +287,10 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
           {highlightColor && (
             <div className="flex items-center gap-2 text-zinc-600 dark:text-zinc-400">
               <Sliders className="w-3.5 h-3.5" />
-              <span>色差許容値 (ΔE):</span>
-              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">{tolerance}</span>
+              <span>色距離しきい値:</span>
+              <span className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
+                {tolerance}
+              </span>
               <input
                 type="range"
                 min="10"
@@ -192,24 +310,34 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
             <div className="flex items-center justify-between text-xs text-zinc-500">
               <span>
                 {soloLayer
-                  ? `レイヤー「${soloLayer.name}」をソロプレビュー中`
+                  ? `ソロ表示中: 「${soloLayer.name}」（${soloLayer.blendModeLabel} / 不透明度 ${Math.round(soloLayer.opacity * 100)}%）`
                   : "全体プレビュー（市松模様背景）"}
               </span>
-              <span>
+              <span className="font-mono">
                 {item.width} × {item.height} px
               </span>
             </div>
 
-            {/* メインキャンバス（透過・グレースケール・色ハイライト反映） */}
-            <CheckerboardCanvas
-              sourceCanvas={currentCanvas}
-              isGrayscale={isGrayscale}
-              highlightColor={highlightColor ? highlightColor.rgb : null}
-              tolerance={tolerance}
-              className="min-h-[340px]"
-            />
+            {isRestoringImage ? (
+              <div className="min-h-[340px] rounded-xl bg-checkerboard border border-zinc-200 dark:border-zinc-800 flex flex-col items-center justify-center gap-2 text-xs text-zinc-500">
+                <Loader2 className="w-6 h-6 animate-spin text-indigo-600" />
+                <span>サムネイル画像を読み込み中...</span>
+              </div>
+            ) : (
+              <CheckerboardCanvas
+                sourceCanvas={currentCanvas}
+                canvasWidth={soloLayer ? item.width : currentCanvas?.width ?? item.width}
+                canvasHeight={soloLayer ? item.height : currentCanvas?.height ?? item.height}
+                offsetX={soloLayer ? soloLayer.left : 0}
+                offsetY={soloLayer ? soloLayer.top : 0}
+                isGrayscale={isGrayscale}
+                highlightColor={highlightColor ? highlightColor.rgb : null}
+                tolerance={tolerance}
+                className="min-h-[340px]"
+              />
+            )}
 
-            {/* 選択色詳細カード（色をクリックした際に大きく表示） */}
+            {/* 選択色詳細カード */}
             {highlightColor ? (
               <div className="p-4 bg-zinc-50 dark:bg-zinc-800/60 rounded-xl border border-zinc-200 dark:border-zinc-700/80 space-y-3">
                 <div className="flex items-center justify-between">
@@ -228,18 +356,18 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                   <button
                     type="button"
                     onClick={() => setHighlightColor(null)}
-                    className="text-xs text-zinc-400 hover:text-zinc-600"
+                    className="text-xs text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
                   >
                     解除
                   </button>
                 </div>
 
                 {/* HEX / HSV / RGB 各種コードのワンクリックコピー一覧 */}
-                <div className="grid grid-cols-3 gap-2">
-                  {/* HEX */}
-                  <div
-                    onClick={() => handleCopyText(highlightColor.hex, "hex")}
-                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors"
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleCopyText(highlightColor.hex, "hex")}
+                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors text-left"
                   >
                     <div>
                       <span className="text-[10px] text-zinc-400 block font-mono">HEX</span>
@@ -252,15 +380,19 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5 text-zinc-400" />
                     )}
-                  </div>
+                  </button>
 
-                  {/* HSV */}
-                  <div
-                    onClick={() => handleCopyText(formatHsv(highlightColor.hsv), "hsv")}
-                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors"
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopyText(formatHsv(highlightColor.hsv), "hsv")
+                    }
+                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors text-left"
                   >
                     <div>
-                      <span className="text-[10px] text-zinc-400 block font-mono">HSV (色相・彩度・明度)</span>
+                      <span className="text-[10px] text-zinc-400 block font-mono">
+                        HSV (色相・彩度・明度)
+                      </span>
                       <span className="text-xs font-mono font-medium text-zinc-800 dark:text-zinc-200">
                         {formatHsv(highlightColor.hsv)}
                       </span>
@@ -270,17 +402,17 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5 text-zinc-400" />
                     )}
-                  </div>
+                  </button>
 
-                  {/* RGB */}
-                  <div
+                  <button
+                    type="button"
                     onClick={() =>
-                      handleCopyText(
+                      void handleCopyText(
                         `${highlightColor.rgb.r}, ${highlightColor.rgb.g}, ${highlightColor.rgb.b}`,
                         "rgb"
                       )
                     }
-                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors"
+                    className="flex items-center justify-between p-2 bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-800 cursor-pointer hover:border-indigo-400 transition-colors text-left"
                   >
                     <div>
                       <span className="text-[10px] text-zinc-400 block font-mono">RGB</span>
@@ -293,11 +425,10 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                     ) : (
                       <Copy className="w-3.5 h-3.5 text-zinc-400" />
                     )}
-                  </div>
+                  </button>
                 </div>
               </div>
             ) : (
-              /* 全体代表カラーのパレット一覧 */
               <div className="p-3 bg-zinc-50 dark:bg-zinc-800/40 rounded-xl border border-zinc-200 dark:border-zinc-800 space-y-2">
                 <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400 block">
                   全体代表カラーパレット（クリックで該当ピクセルをハイライト）:
@@ -305,9 +436,9 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                 <div className="flex flex-wrap gap-2">
                   {item.colors.map((color) => (
                     <button
-                      key={color.hex + color.percentage}
+                      key={`${color.hex}_${color.percentage}`}
                       type="button"
-                      onClick={() => handleSelectColor(color)}
+                      onClick={() => handleSelectGlobalColor(color)}
                       className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 rounded-md text-xs hover:border-indigo-500 transition-all shadow-xs"
                     >
                       <span
@@ -350,26 +481,34 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
             </div>
           </div>
 
-          {/* 右側: PSDレイヤー構造 ＆ レシピ一覧 */}
-          <div className="lg:col-span-5 space-y-4">
+          {/* 右側: PSDレイヤー構造 ＆ 塗りレシピ一覧 */}
+          <div className="lg:col-span-5 space-y-3">
             {item.psdData ? (
-              <LayerTree
-                layers={item.psdData.layers}
-                colorFormat={colorFormat}
-                selectedLayerId={soloLayer?.id || null}
-                onSelectLayer={(l) => {
-                  setSoloLayer(soloLayer?.id === l.id ? null : l);
-                }}
-                selectedColor={highlightColor}
-                onSelectColor={handleSelectColor}
-              />
+              <>
+                {!hasAnyLayerCanvas && (
+                  <div className="flex items-start gap-2 p-3 rounded-xl bg-sky-50 dark:bg-sky-950/30 border border-sky-200 dark:border-sky-900 text-[11px] text-sky-800 dark:text-sky-300">
+                    <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>
+                      データベースから復元した塗りレシピを表示中です。各レイヤーの色チップをクリックすると全体サムネイル上で該当色をハイライトできます（単体レイヤーのソロ表示はPSD読み込み直後のセッションで利用できます）。
+                    </span>
+                  </div>
+                )}
+                <LayerTree
+                  layers={item.psdData.layers}
+                  colorFormat={colorFormat}
+                  selectedLayerId={soloLayer?.id ?? null}
+                  onSelectLayer={handleSelectLayer}
+                  selectedColor={highlightColor}
+                  onSelectLayerColor={handleSelectLayerColor}
+                />
+              </>
             ) : (
               <div className="p-6 bg-zinc-50 dark:bg-zinc-900/40 rounded-xl border border-zinc-200 dark:border-zinc-800 text-center space-y-2 text-xs text-zinc-500">
                 <p className="font-medium text-zinc-700 dark:text-zinc-300">
-                  単一画像（参考資料）データ
+                  単一画像データ
                 </p>
                 <p>
-                  PSDファイルではないため、レイヤー分解データはありません。左側の全体プレビューおよび代表色パレットで明度・HSV等の分析を行えます。
+                  PSDファイルではないため、レイヤー分解レシピはありません。左側の全体プレビューおよび代表色パレットで明度（グレースケール）確認やピクセルハイライトを行えます。
                 </p>
               </div>
             )}

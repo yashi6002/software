@@ -9,6 +9,10 @@ import {
 
 interface CheckerboardCanvasProps {
   sourceCanvas?: HTMLCanvasElement | null;
+  canvasWidth?: number;
+  canvasHeight?: number;
+  offsetX?: number;
+  offsetY?: number;
   isGrayscale?: boolean;
   highlightColor?: RGBColor | null;
   tolerance?: number;
@@ -17,6 +21,10 @@ interface CheckerboardCanvasProps {
 
 export const CheckerboardCanvas: React.FC<CheckerboardCanvasProps> = ({
   sourceCanvas,
+  canvasWidth,
+  canvasHeight,
+  offsetX = 0,
+  offsetY = 0,
   isGrayscale = false,
   highlightColor = null,
   tolerance = 35,
@@ -38,20 +46,27 @@ export const CheckerboardCanvas: React.FC<CheckerboardCanvasProps> = ({
       return;
     }
 
-    displayCanvas.width = sourceCanvas.width;
-    displayCanvas.height = sourceCanvas.height;
+    // 全体基準サイズが指定されている場合はその寸法で描画（ソロ表示時の位置ズレ防止）
+    const targetWidth =
+      canvasWidth && canvasWidth > 0 ? canvasWidth : sourceCanvas.width;
+    const targetHeight =
+      canvasHeight && canvasHeight > 0 ? canvasHeight : sourceCanvas.height;
 
-    // ソースキャンバスからピクセルデータを取得
-    const srcCtx = sourceCanvas.getContext("2d");
-    if (!srcCtx) {
-      ctx.drawImage(sourceCanvas, 0, 0);
+    displayCanvas.width = targetWidth;
+    displayCanvas.height = targetHeight;
+
+    ctx.clearRect(0, 0, targetWidth, targetHeight);
+    ctx.drawImage(sourceCanvas, offsetX, offsetY);
+
+    // フィルタが不要な場合は描画結果そのまま
+    if (!highlightColor && !isGrayscale) {
       return;
     }
 
-    const imgData = srcCtx.getImageData(0, 0, sourceCanvas.width, sourceCanvas.height);
+    const imgData = ctx.getImageData(0, 0, targetWidth, targetHeight);
     let outputData: Uint8ClampedArray = imgData.data;
 
-    // 1. カラーハイライト処理（指定色以外を半透明モノクロ化）
+    // 1. 選択カラーのピクセルハイライト処理（選択色以外を半透明モノクロへ）
     if (highlightColor) {
       outputData = applyColorHighlightToPixels(outputData, highlightColor, tolerance);
     }
@@ -61,13 +76,19 @@ export const CheckerboardCanvas: React.FC<CheckerboardCanvasProps> = ({
       outputData = applyGrayscaleToPixels(outputData);
     }
 
-    const processedImgData = ctx.createImageData(
-      sourceCanvas.width,
-      sourceCanvas.height
-    );
+    const processedImgData = ctx.createImageData(targetWidth, targetHeight);
     processedImgData.data.set(outputData);
     ctx.putImageData(processedImgData, 0, 0);
-  }, [sourceCanvas, isGrayscale, highlightColor, tolerance]);
+  }, [
+    sourceCanvas,
+    canvasWidth,
+    canvasHeight,
+    offsetX,
+    offsetY,
+    isGrayscale,
+    highlightColor,
+    tolerance,
+  ]);
 
   return (
     <div

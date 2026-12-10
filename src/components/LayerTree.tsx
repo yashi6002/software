@@ -6,12 +6,12 @@ import { ColorFormat, ExtractedColor, ParsedLayer } from "@/types/psd";
 import { LayerItem } from "./LayerItem";
 
 interface LayerTreeProps {
-  layers: ParsedLayer[];
+  layers: readonly ParsedLayer[];
   colorFormat?: ColorFormat;
   selectedLayerId?: string | null;
   onSelectLayer?: (layer: ParsedLayer) => void;
   selectedColor?: ExtractedColor | null;
-  onSelectColor?: (color: ExtractedColor) => void;
+  onSelectLayerColor?: (layer: ParsedLayer, color: ExtractedColor) => void;
 }
 
 export const LayerTree: React.FC<LayerTreeProps> = ({
@@ -20,7 +20,7 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
   selectedLayerId = null,
   onSelectLayer,
   selectedColor = null,
-  onSelectColor,
+  onSelectLayerColor,
 }) => {
   const [hideHidden, setHideHidden] = useState(false);
   const [hideEmpty, setHideEmpty] = useState(false);
@@ -32,7 +32,7 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
         <div className="flex items-center gap-2">
           <Layers className="w-5 h-5 text-indigo-600 dark:text-indigo-400" />
           <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-            レイヤー構成＆レシピ
+            レイヤー構成＆塗りレシピ
           </h3>
           <span className="text-[11px] text-zinc-500 bg-zinc-100 dark:bg-zinc-800 px-2 py-0.5 rounded-full font-mono">
             {layers.length} ルートアイテム
@@ -64,6 +64,10 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
         </div>
       </div>
 
+      <p className="text-[11px] text-zinc-400">
+        レイヤーをクリックするとソロ表示に切り替わります。カラーチップをクリックすると該当色のピクセルをハイライトします。
+      </p>
+
       {/* レイヤーリスト本体 */}
       <div className="space-y-1 max-h-[500px] overflow-y-auto pr-1">
         {layers.length === 0 ? (
@@ -82,7 +86,7 @@ export const LayerTree: React.FC<LayerTreeProps> = ({
               selectedLayerId={selectedLayerId}
               onSelectLayer={onSelectLayer}
               selectedColor={selectedColor}
-              onSelectColor={onSelectColor}
+              onSelectLayerColor={onSelectLayerColor}
             />
           ))
         )}

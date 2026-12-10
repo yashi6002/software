@@ -22,7 +22,7 @@ interface LayerItemProps {
   selectedLayerId?: string | null;
   onSelectLayer?: (layer: ParsedLayer) => void;
   selectedColor?: ExtractedColor | null;
-  onSelectColor?: (color: ExtractedColor) => void;
+  onSelectLayerColor?: (layer: ParsedLayer, color: ExtractedColor) => void;
 }
 
 export const LayerItem: React.FC<LayerItemProps> = ({
@@ -34,7 +34,7 @@ export const LayerItem: React.FC<LayerItemProps> = ({
   selectedLayerId = null,
   onSelectLayer,
   selectedColor = null,
-  onSelectColor,
+  onSelectLayerColor,
 }) => {
   const [isOpen, setIsOpen] = useState(true);
 
@@ -45,14 +45,37 @@ export const LayerItem: React.FC<LayerItemProps> = ({
     return null;
   }
 
-  const hasChildren = Boolean(layer.children && layer.children.length > 0);
+  const children = layer.children ?? [];
+  const hasChildren = children.length > 0;
   const opacityPercent = Math.round(layer.opacity * 100);
   const isSelected = selectedLayerId === layer.id;
+  const canSolo = !layer.isFolder && Boolean(layer.canvas);
+
+  const handleRowClick = () => {
+    if (layer.isFolder) {
+      setIsOpen((prev) => !prev);
+      return;
+    }
+    if (canSolo) {
+      onSelectLayer?.(layer);
+    }
+  };
 
   return (
     <div className="flex flex-col select-none">
       <div
+        role={canSolo || layer.isFolder ? "button" : undefined}
+        tabIndex={canSolo || layer.isFolder ? 0 : undefined}
+        onClick={handleRowClick}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleRowClick();
+          }
+        }}
         className={`flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-lg border transition-all ${
+          canSolo || layer.isFolder ? "cursor-pointer" : ""
+        } ${
           isSelected
             ? "bg-indigo-50/80 dark:bg-indigo-950/40 border-indigo-500/70 shadow-xs"
             : "border-transparent hover:bg-zinc-100/70 dark:hover:bg-zinc-800/60 hover:border-zinc-200 dark:hover:border-zinc-700/60"
@@ -60,11 +83,15 @@ export const LayerItem: React.FC<LayerItemProps> = ({
         style={{ paddingLeft: `${Math.max(12, level * 20 + 12)}px` }}
       >
         {/* レイヤー基本情報 */}
-        <div className="flex items-center gap-2 min-w-0">
+        <div className="flex items-center gap-2 min-w-0 flex-wrap">
           {layer.isFolder ? (
             <button
               type="button"
-              onClick={() => setIsOpen(!isOpen)}
+              onClick={(e) => {
+                e.stopPropagation();
+                setIsOpen((prev) => !prev);
+              }}
+              aria-label={isOpen ? "フォルダを閉じる" : "フォルダを開く"}
               className="p-0.5 hover:bg-zinc-200 dark:hover:bg-zinc-700 rounded text-zinc-500"
             >
               {isOpen ? (
@@ -109,27 +136,31 @@ export const LayerItem: React.FC<LayerItemProps> = ({
             </span>
           )}
 
-          {/* 不透明度バッジ */}
-          {opacityPercent < 100 && (
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300 font-mono">
+          {/* 不透明度バッジ（全通常レイヤーで常時表示） */}
+          {!layer.isFolder && (
+            <span
+              className={`text-[10px] px-1.5 py-0.5 rounded font-mono border ${
+                opacityPercent < 100
+                  ? "bg-sky-50 dark:bg-sky-950/40 text-sky-700 dark:text-sky-300 border-sky-200 dark:border-sky-800"
+                  : "bg-zinc-100 dark:bg-zinc-800 text-zinc-500 border-zinc-200 dark:border-zinc-700"
+              }`}
+            >
               不透明度 {opacityPercent}%
             </span>
           )}
 
-          {/* ソロ表示トグルボタン */}
-          {!layer.isFolder && layer.canvas && (
-            <button
-              type="button"
-              onClick={() => onSelectLayer?.(layer)}
+          {/* ソロ表示状態バッジ */}
+          {canSolo && (
+            <span
               className={`inline-flex items-center gap-1 text-[11px] px-2 py-0.5 rounded-full border transition-colors ${
                 isSelected
                   ? "bg-indigo-600 text-white border-indigo-600 font-medium shadow-xs"
-                  : "bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700 hover:border-indigo-400"
+                  : "bg-white dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-zinc-700"
               }`}
             >
               <Radio className="w-3 h-3" />
               <span>{isSelected ? "ソロ表示中" : "ソロ表示"}</span>
-            </button>
+            </span>
           )}
 
           {/* 空レイヤー警告 */}
@@ -141,23 +172,21 @@ export const LayerItem: React.FC<LayerItemProps> = ({
         </div>
 
         {/* 抽出カラー一覧 */}
-        <div className="flex items-center gap-1.5 ml-auto flex-wrap">
+        <div
+          className="flex items-center gap-1.5 ml-auto flex-wrap"
+          onClick={(e) => e.stopPropagation()}
+        >
           {layer.colors.length > 0
             ? layer.colors.map((color) => {
                 const isColorSelected =
                   selectedColor?.hex === color.hex && isSelected;
                 return (
                   <ColorBadge
-                    key={color.hex + color.percentage}
+                    key={`${layer.id}_${color.hex}_${color.percentage}`}
                     color={color}
                     format={colorFormat}
                     isSelected={isColorSelected}
-                    onSelect={(c) => {
-                      if (!isSelected) {
-                        onSelectLayer?.(layer);
-                      }
-                      onSelectColor?.(c);
-                    }}
+                    onSelect={(c) => onSelectLayerColor?.(layer, c)}
                   />
                 );
               })
@@ -168,7 +197,7 @@ export const LayerItem: React.FC<LayerItemProps> = ({
       {/* フォルダ配下の子レイヤー */}
       {hasChildren && isOpen && (
         <div className="flex flex-col border-l border-zinc-200 dark:border-zinc-800 ml-4 pl-1">
-          {layer.children!.map((child) => (
+          {children.map((child) => (
             <LayerItem
               key={child.id}
               layer={child}
@@ -179,7 +208,7 @@ export const LayerItem: React.FC<LayerItemProps> = ({
               selectedLayerId={selectedLayerId}
               onSelectLayer={onSelectLayer}
               selectedColor={selectedColor}
-              onSelectColor={onSelectColor}
+              onSelectLayerColor={onSelectLayerColor}
             />
           ))}
         </div>

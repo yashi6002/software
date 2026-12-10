@@ -10,6 +10,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.120.0",
     "ag-psd": "^34.2.2",
     "clsx": "^2.1.1",
     "lucide-react": "^0.460.0",

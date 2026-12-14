@@ -27,13 +27,19 @@ import { FileDropzone } from "@/components/FileDropzone";
 import { SearchFilterBar } from "@/components/SearchFilterBar";
 import { getBlendModeLabel, parsePsdFile } from "@/lib/psdReader";
 import { extractDominantColors } from "@/lib/colorExtractor";
+import { StockItemUpdatePayload } from "@/types/database";
 import { extractTagCounts, filterStockItems } from "@/lib/stockFilter";
+import {
+  applyUpdatedMetadataToItem,
+  replaceStockItemInList,
+} from "@/lib/stockEditor";
 import { isSupabaseConfigured } from "@/lib/supabase/client";
 import {
   CreateStockItemParams,
   createStockItem,
   deleteStockItem,
   fetchStockItems,
+  updateStockItem,
 } from "@/lib/supabase/stockRepository";
 
 /**
@@ -387,6 +393,25 @@ export default function HomePage() {
     }
   };
 
+  // アイテム更新処理（Supabase更新 または ローカルフォールバック → 一覧＆詳細モーダル即時同期）
+  const handleUpdateItem = async (
+    targetItem: StockItem,
+    payload: StockItemUpdatePayload
+  ): Promise<StockItem> => {
+    if (targetItem.isSample) {
+      throw new Error("サンプルアイテムは編集できません。");
+    }
+
+    setActionError(null);
+    const updated = supabaseReady
+      ? await updateStockItem(targetItem, payload)
+      : applyUpdatedMetadataToItem(targetItem, payload);
+
+    setDbItems((prev) => replaceStockItemInList(prev, updated));
+    setSelectedItem((prev) => (prev?.id === updated.id ? updated : prev));
+    return updated;
+  };
+
   // アイテム削除処理（確認ダイアログ → DB＆Storage削除 → 一覧更新）
   const handleDeleteItem = async (item: StockItem) => {
     if (item.isSample) return;
@@ -665,6 +690,7 @@ export default function HomePage() {
           onClose={() => setSelectedItem(null)}
           colorFormat={colorFormat}
           onChangeColorFormat={setColorFormat}
+          onUpdate={handleUpdateItem}
           onDelete={(target) => void handleDeleteItem(target)}
           isDeleting={deletingItemId === selectedItem.id}
         />

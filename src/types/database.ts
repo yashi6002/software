@@ -40,6 +40,17 @@ export type StockItemInsertPayload = {
 };
 
 /**
+ * `stock_items` テーブルのメタデータ更新用ペイロード型
+ */
+export type StockItemUpdatePayload = {
+  type: StockItemType;
+  title: string;
+  reference_url: string | null;
+  memo: string;
+  tags: string[];
+};
+
+/**
  * Supabase `psd_layers` テーブルの1レコード型（スネークケース）
  */
 export type PsdLayerRow = {

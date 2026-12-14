@@ -6,13 +6,18 @@ import {
   StockItem,
   StockItemType,
 } from "@/types/psd";
-import { PsdLayerInsertPayload, PsdLayerRow } from "@/types/database";
+import {
+  PsdLayerInsertPayload,
+  PsdLayerRow,
+  StockItemUpdatePayload,
+} from "@/types/database";
 import {
   buildStockItemInsertPayload,
   extractStoragePathFromUrl,
   flattenLayersForDb,
   mapRowToStockItem,
 } from "@/lib/stockMapper";
+import { applyUpdatedMetadataToItem } from "@/lib/stockEditor";
 import { getSupabaseClient } from "./client";
 
 export const THUMBNAILS_BUCKET = "thumbnails";
@@ -259,6 +264,45 @@ export async function createStockItem(
     psdData: params.psdData ?? mapped.psdData,
   };
   return mergedArt;
+}
+
+/**
+ * 登録済みアイテムのメタデータ（type / title / reference_url / memo / tags）を
+ * Supabase PostgreSQL 上で更新し、最新状態の StockItem を返却する
+ */
+export async function updateStockItem(
+  originalItem: StockItem,
+  payload: StockItemUpdatePayload
+): Promise<StockItem> {
+  if (originalItem.isSample) {
+    throw new Error("サンプルアイテムは更新できません。");
+  }
+
+  const client = getSupabaseClient();
+  if (!client) {
+    throw new Error("Supabase が設定されていないため更新できません。");
+  }
+
+  const { data: updatedRow, error: updateError } = await client
+    .from("stock_items")
+    .update(payload)
+    .eq("id", originalItem.id)
+    .select("*")
+    .single();
+
+  if (updateError || !updatedRow) {
+    throw new Error(
+      `アイテムの更新に失敗しました: ${updateError?.message ?? "不明なエラー"}`
+    );
+  }
+
+  return applyUpdatedMetadataToItem(originalItem, {
+    type: updatedRow.type,
+    title: updatedRow.title,
+    reference_url: updatedRow.reference_url,
+    memo: updatedRow.memo,
+    tags: updatedRow.tags,
+  });
 }
 
 /**

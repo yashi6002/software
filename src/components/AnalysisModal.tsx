@@ -14,6 +14,10 @@ import {
   Trash2,
   Loader2,
   Info,
+  Pencil,
+  Save,
+  AlertCircle,
+  Link as LinkIcon,
 } from "lucide-react";
 import {
   COLOR_FORMATS,
@@ -21,10 +25,17 @@ import {
   ExtractedColor,
   ParsedLayer,
   StockItem,
+  StockItemType,
 } from "@/types/psd";
+import { StockItemUpdatePayload } from "@/types/database";
 import { CheckerboardCanvas } from "./CheckerboardCanvas";
 import { LayerTree } from "./LayerTree";
 import { formatHsv } from "@/lib/colorExtractor";
+import { parseTagsInput } from "@/lib/canvasFilterUtils";
+import {
+  formatTagsForInput,
+  validateAndBuildUpdatePayload,
+} from "@/lib/stockEditor";
 
 interface AnalysisModalProps {
   item: StockItem;
@@ -32,6 +43,7 @@ interface AnalysisModalProps {
   onClose: () => void;
   colorFormat: ColorFormat;
   onChangeColorFormat: (format: ColorFormat) => void;
+  onUpdate?: (item: StockItem, payload: StockItemUpdatePayload) => Promise<StockItem>;
   onDelete?: (item: StockItem) => void;
   isDeleting?: boolean;
 }
@@ -42,6 +54,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   onClose,
   colorFormat,
   onChangeColorFormat,
+  onUpdate,
   onDelete,
   isDeleting = false,
 }) => {
@@ -52,6 +65,16 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [restoredCanvas, setRestoredCanvas] = useState<HTMLCanvasElement | null>(null);
   const [isRestoringImage, setIsRestoringImage] = useState(false);
+
+  // インライン編集モード用State
+  const [isEditing, setIsEditing] = useState(false);
+  const [editType, setEditType] = useState<StockItemType>(item.type);
+  const [editTitle, setEditTitle] = useState(item.title);
+  const [editReferenceUrl, setEditReferenceUrl] = useState(item.referenceUrl ?? "");
+  const [editNotes, setEditNotes] = useState(item.notes);
+  const [editTagsInput, setEditTagsInput] = useState(formatTagsForInput(item.tags));
+  const [isSaving, setIsSaving] = useState(false);
+  const [editErrors, setEditErrors] = useState<string[]>([]);
 
   const memoryCanvas = item.psdData?.compositeCanvas ?? item.imageCanvas ?? null;
 
@@ -103,6 +126,60 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
       return check(layer);
     })
   );
+
+  const canEdit = Boolean(onUpdate && !item.isSample);
+  const editPreviewTags = parseTagsInput(editTagsInput);
+
+  const handleStartEditing = () => {
+    if (!canEdit || isSaving) return;
+    setEditType(item.type);
+    setEditTitle(item.title);
+    setEditReferenceUrl(item.referenceUrl ?? "");
+    setEditNotes(item.notes);
+    setEditTagsInput(formatTagsForInput(item.tags));
+    setEditErrors([]);
+    setIsEditing(true);
+  };
+
+  const handleCancelEditing = () => {
+    if (isSaving) return;
+    setEditErrors([]);
+    setIsEditing(false);
+  };
+
+  const handleSaveEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!onUpdate || item.isSample || isSaving) return;
+
+    const validation = validateAndBuildUpdatePayload({
+      type: editType,
+      title: editTitle,
+      referenceUrl: editReferenceUrl,
+      notes: editNotes,
+      tagsInput: editTagsInput,
+    });
+
+    if (!validation.ok) {
+      setEditErrors([...validation.errors]);
+      return;
+    }
+
+    setIsSaving(true);
+    setEditErrors([]);
+    try {
+      await onUpdate(item, validation.payload);
+      setIsEditing(false);
+    } catch (err) {
+      console.error("アイテム更新エラー:", err);
+      setEditErrors([
+        err instanceof Error
+          ? err.message
+          : "アイテムの更新中に予期せぬエラーが発生しました。",
+      ]);
+    } finally {
+      setIsSaving(false);
+    }
+  };
 
   const handleCopyText = async (text: string, key: string) => {
     try {
@@ -161,7 +238,7 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 sm:p-6 bg-black/70 backdrop-blur-xs animate-in fade-in duration-200">
       <div className="relative w-full max-w-6xl max-h-[92vh] flex flex-col bg-white dark:bg-zinc-900 rounded-2xl shadow-2xl border border-zinc-200 dark:border-zinc-800 overflow-hidden">
         {/* モーダルヘッダー */}
-        <div className="flex items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
+        <div className="flex flex-wrap items-center justify-between gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800 shrink-0 bg-zinc-50/50 dark:bg-zinc-900/50">
           <div className="flex items-center gap-3 min-w-0">
             <span
               className={`px-2.5 py-0.5 rounded-full text-xs font-medium border shrink-0 ${
@@ -187,6 +264,11 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
                 <ExternalLink className="w-4 h-4" />
               </a>
             )}
+            {item.isSample && (
+              <span className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 shrink-0">
+                サンプル（編集不可）
+              </span>
+            )}
           </div>
 
           <div className="flex items-center gap-2.5 shrink-0">
@@ -208,12 +290,25 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               ))}
             </div>
 
+            {/* 編集ボタン（サンプルデータ時は非表示） */}
+            {canEdit && !isEditing && (
+              <button
+                type="button"
+                onClick={handleStartEditing}
+                disabled={isDeleting || isSaving}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/40 border border-indigo-200 dark:border-indigo-800 hover:bg-indigo-100 dark:hover:bg-indigo-950/70 disabled:opacity-50 transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5" />
+                <span>編集</span>
+              </button>
+            )}
+
             {/* 削除ボタン */}
             {onDelete && !item.isSample && (
               <button
                 type="button"
                 onClick={() => onDelete(item)}
-                disabled={isDeleting}
+                disabled={isDeleting || isSaving}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 hover:bg-rose-100 dark:hover:bg-rose-950/70 disabled:opacity-50 transition-colors"
               >
                 {isDeleting ? (
@@ -228,8 +323,9 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
             <button
               type="button"
               onClick={onClose}
+              disabled={isSaving}
               aria-label="詳細分析モーダルを閉じる"
-              className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg transition-colors"
+              className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-lg disabled:opacity-40 transition-colors"
             >
               <X className="w-5 h-5" />
             </button>
@@ -305,8 +401,198 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
 
         {/* メインコンテンツ（2カラム構成） */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 p-6 overflow-y-auto">
-          {/* 左側: キャンバスプレビュー ＆ 選択色詳細カード */}
+          {/* 左側: インライン編集フォーム（編集モード時） + キャンバスプレビュー + メタデータ */}
           <div className="lg:col-span-7 flex flex-col space-y-4">
+            {/* インライン編集フォーム */}
+            {isEditing && canEdit && (
+              <form
+                onSubmit={(e) => void handleSaveEdit(e)}
+                noValidate
+                className="p-4 rounded-xl bg-indigo-50/50 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800 space-y-3"
+              >
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-bold text-indigo-800 dark:text-indigo-300">
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>メタデータを編集</span>
+                  </span>
+                  <span className="text-[11px] text-zinc-400">
+                    画像・PSDレイヤー構成はそのまま維持されます
+                  </span>
+                </div>
+
+                {/* 種別切替 */}
+                <div className="space-y-1">
+                  <span className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 block">
+                    種別
+                  </span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <label
+                      className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border cursor-pointer text-xs font-medium transition-all ${
+                        editType === "reference"
+                          ? "bg-emerald-50 dark:bg-emerald-950/50 text-emerald-700 dark:text-emerald-300 border-emerald-500 shadow-xs"
+                          : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="editType"
+                        value="reference"
+                        checked={editType === "reference"}
+                        onChange={() => setEditType("reference")}
+                        disabled={isSaving}
+                        className="hidden"
+                      />
+                      <span>参考資料 (Reference)</span>
+                    </label>
+                    <label
+                      className={`flex items-center justify-center gap-2 py-2 px-3 rounded-lg border cursor-pointer text-xs font-medium transition-all ${
+                        editType === "artwork"
+                          ? "bg-indigo-50 dark:bg-indigo-950/50 text-indigo-700 dark:text-indigo-300 border-indigo-500 shadow-xs"
+                          : "bg-white dark:bg-zinc-900 border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400"
+                      }`}
+                    >
+                      <input
+                        type="radio"
+                        name="editType"
+                        value="artwork"
+                        checked={editType === "artwork"}
+                        onChange={() => setEditType("artwork")}
+                        disabled={isSaving}
+                        className="hidden"
+                      />
+                      <span>自作イラスト (Artwork)</span>
+                    </label>
+                  </div>
+                </div>
+
+                {/* タイトル */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="edit-item-title"
+                    className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 block"
+                  >
+                    タイトル <span className="text-rose-500">*</span>
+                  </label>
+                  <input
+                    id="edit-item-title"
+                    type="text"
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    disabled={isSaving}
+                    placeholder="例: アニメ風夕焼けの配色レシピ"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+                  />
+                </div>
+
+                {/* 参照URL */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="edit-item-url"
+                    className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1"
+                  >
+                    <LinkIcon className="w-3 h-3 text-zinc-400" />
+                    <span>参照URL（任意）</span>
+                  </label>
+                  <input
+                    id="edit-item-url"
+                    type="url"
+                    value={editReferenceUrl}
+                    onChange={(e) => setEditReferenceUrl(e.target.value)}
+                    disabled={isSaving}
+                    placeholder="https://..."
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+                  />
+                </div>
+
+                {/* タグ */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="edit-item-tags"
+                    className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 flex items-center gap-1"
+                  >
+                    <Tag className="w-3 h-3 text-zinc-400" />
+                    <span>タグ（カンマまたはスペース区切り）</span>
+                  </label>
+                  <input
+                    id="edit-item-tags"
+                    type="text"
+                    value={editTagsInput}
+                    onChange={(e) => setEditTagsInput(e.target.value)}
+                    disabled={isSaving}
+                    placeholder="肌塗り, 夕暮れ, 乗算"
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+                  />
+                  {editPreviewTags.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {editPreviewTags.map((tag) => (
+                        <span
+                          key={tag}
+                          className="px-2 py-0.5 rounded-full bg-white dark:bg-zinc-800 border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-300 text-[10px]"
+                        >
+                          #{tag}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* メモ */}
+                <div className="space-y-1">
+                  <label
+                    htmlFor="edit-item-notes"
+                    className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-300 block"
+                  >
+                    メモ・配色ポイント
+                  </label>
+                  <textarea
+                    id="edit-item-notes"
+                    rows={3}
+                    value={editNotes}
+                    onChange={(e) => setEditNotes(e.target.value)}
+                    disabled={isSaving}
+                    placeholder="塗りのポイントや気づきを記入..."
+                    className="w-full px-3 py-2 text-xs rounded-lg border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-2 focus:ring-indigo-500 disabled:opacity-60"
+                  />
+                </div>
+
+                {/* バリデーション・通信エラー表示 */}
+                {editErrors.length > 0 && (
+                  <div className="p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/40 border border-rose-200 dark:border-rose-900 text-rose-700 dark:text-rose-300 text-xs space-y-1">
+                    {editErrors.map((msg) => (
+                      <div key={msg} className="flex items-start gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                        <span>{msg}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* 保存・キャンセルボタン */}
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={handleCancelEditing}
+                    disabled={isSaving}
+                    className="px-3.5 py-1.5 rounded-lg text-xs font-medium text-zinc-600 dark:text-zinc-300 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-50 dark:hover:bg-zinc-800 disabled:opacity-50 transition-colors"
+                  >
+                    キャンセル
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={isSaving}
+                    className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-lg text-xs font-semibold bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-xs"
+                  >
+                    {isSaving ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Save className="w-3.5 h-3.5" />
+                    )}
+                    <span>{isSaving ? "保存中..." : "保存"}</span>
+                  </button>
+                </div>
+              </form>
+            )}
+
             <div className="flex items-center justify-between text-xs text-zinc-500">
               <span>
                 {soloLayer
@@ -458,27 +744,44 @@ export const AnalysisModal: React.FC<AnalysisModalProps> = ({
               </div>
             )}
 
-            {/* メモ・タグ表示 */}
-            <div className="space-y-2 text-xs">
-              {item.notes && (
-                <p className="text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-900/60 p-3 rounded-lg border border-zinc-200 dark:border-zinc-800">
-                  {item.notes}
-                </p>
-              )}
-              {item.tags.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <Tag className="w-3.5 h-3.5 text-zinc-400" />
-                  {item.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 text-[11px]"
+            {/* 閲覧モード時のメタデータ（メモ・URL・タグ）表示 */}
+            {!isEditing && (
+              <div className="space-y-2 text-xs">
+                {item.referenceUrl && (
+                  <div className="flex items-center gap-1.5 text-zinc-500 dark:text-zinc-400">
+                    <LinkIcon className="w-3.5 h-3.5 shrink-0" />
+                    <a
+                      href={item.referenceUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="text-indigo-600 dark:text-indigo-400 hover:underline truncate"
                     >
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              )}
-            </div>
+                      {item.referenceUrl}
+                    </a>
+                  </div>
+                )}
+                {item.notes ? (
+                  <p className="text-zinc-600 dark:text-zinc-400 bg-zinc-50 dark:bg-zinc-900/60 p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 whitespace-pre-wrap">
+                    {item.notes}
+                  </p>
+                ) : (
+                  <p className="text-zinc-400 italic">メモはまだ登録されていません。</p>
+                )}
+                {item.tags.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <Tag className="w-3.5 h-3.5 text-zinc-400" />
+                    {item.tags.map((tag) => (
+                      <span
+                        key={tag}
+                        className="px-2 py-0.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-400 text-[11px]"
+                      >
+                        #{tag}
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
           {/* 右側: PSDレイヤー構造 ＆ 塗りレシピ一覧 */}
